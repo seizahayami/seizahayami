@@ -16,13 +16,16 @@
 //       * Rename "Front / Back" option was ignored
 //       * Rotate AutoConstraint created two orient constraints
 //   - Rename now works for any selected node (not only joints).
-//   - Scale is a float value.
+//   - Size is absolute (world units): every shape is made at the same size.
 //   - Multiple selection: one controller is made for each selected node.
 //   - NEW: Match Rotation (controller axes = selected node axes)
 //   - NEW: Offset Node option (offset node > ctrl, ctrl values zeroed)
 //   - NEW: Follow Hierarchy (controllers are parented like the source nodes)
 //   - NEW: Collect option (top groups go under one group)
-//   - NEW: select curves + shape button = replace shape / Resize (per axis)
+//   - NEW: select curves + shape button = replace shape (keeps the old size)
+//   - NEW: absolute Size / Size XYZ for many selected controllers at once
+//          (+ "Get" to read a size, Step Smaller / Bigger for relative change)
+//   - Every button press is one undo step.
 //   - NEW: "Aim (auto axis)" button (aim constraint with automatic axes)
 //   - NEW: "Add Offset" / "Collect" buttons for controllers that already exist
 // ============================================================================
@@ -263,11 +266,37 @@ global proc string hsmoxCreateShape(string $RIG)
     if (size($created) == 0) return "";
     string $c = $created[0];
     delete -ch $c;
+
+    // shapes made of several transforms (e.g. Sun): move every curve shape
+    // under the top transform, so the controller is one transform
+    string $subShapes[] = `listRelatives -ad -type nurbsCurve -f $c`;
+    for ($ss in $subShapes)
+    {
+        string $sp[] = `listRelatives -p -f $ss`;
+        if ($sp[0] != $c) parent -r -s $ss $c;
+    }
+    string $subXf[] = `listRelatives -c -type transform -f $c`;
+    if (size($subXf) > 0) delete $subXf;
+    delete -ch $c;
     return $c;
 }
 
 // ---------------------------------------------------------------- create
+// run a command as ONE undo step (Ctrl+Z once undoes the whole button press)
+global proc hsmoxRun(string $cmd)
+{
+    undoInfo -openChunk -chunkName "MoxRigController_HS";
+    int $err = catch(eval($cmd));
+    undoInfo -closeChunk;
+    if ($err) warning ("MoxRigController_HS: an error occurred in: " + $cmd);
+}
+
 global proc hsmoxMakeRig(string $RIG)
+{
+    hsmoxRun("hsmoxMakeRigCore " + $RIG);
+}
+
+global proc hsmoxMakeRigCore(string $RIG)
 {
     string $sel[] = `ls -sl -l -type transform`;
 
@@ -337,14 +366,13 @@ global proc string hsmoxBuildCtrl(string $RIG, string $target)
 }
 
 // ---------------------------------------------------------------- options
+// Size = absolute size: the curves are scaled so that their largest
+// distance from the pivot (along X, Y or Z) is this value (Circle = radius).
+// Every shape gets the same size, whatever its original design size.
 global proc string hsmoxApplyScale(string $ctrl)
 {
     float $s = `floatSliderGrp -q -value hsmoxScaleSlider`;
-    if ($s != 1.0)
-    {
-        setAttr ($ctrl + ".scale") $s $s $s;
-        makeIdentity -apply true -t 0 -r 0 -s 1 -n 0 -pn 1 $ctrl;
-    }
+    if ($s > 0) hsmoxSetSizeLocal($ctrl, $s);
     return $ctrl;
 }
 
@@ -536,14 +564,126 @@ global proc hsmoxApplyAutoConst(string $ctrl)
     if ($useRot)   orientConstraint -mo -weight 1 $ctrl $hsmoxTarget;
 }
 
+// ---------------------------------------------------------------- size helpers
+// all non-intermediate curve shapes of a ctrl
+global proc string[] hsmoxCurvesOf(string $ctrl)
+{
+    return `listRelatives -s -ni -type nurbsCurve -f $ctrl`;
+}
+
+// largest |x|, |y|, |z| of the ctrl's CVs in its own (object) space
+global proc float[] hsmoxLocalExtent(string $ctrl)
+{
+    float $e[] = {0.0, 0.0, 0.0};
+    string $curves[] = hsmoxCurvesOf($ctrl);
+    for ($c in $curves)
+    {
+        float $p[] = `xform -q -os -t ($c + ".cv[*]")`;
+        for ($i = 0; $i < size($p); $i += 3)
+        {
+            if (abs($p[$i])     > $e[0]) $e[0] = abs($p[$i]);
+            if (abs($p[$i + 1]) > $e[1]) $e[1] = abs($p[$i + 1]);
+            if (abs($p[$i + 2]) > $e[2]) $e[2] = abs($p[$i + 2]);
+        }
+    }
+    return $e;
+}
+
+// how big one object-space unit along the ctrl's X / Y / Z is in the world
+// (parent / offset / ctrl scale included)
+global proc float[] hsmoxAxisScale(string $ctrl)
+{
+    float $m[] = `getAttr ($ctrl + ".worldMatrix[0]")`;
+    return {
+        sqrt($m[0] * $m[0] + $m[1] * $m[1] + $m[2]  * $m[2]),
+        sqrt($m[4] * $m[4] + $m[5] * $m[5] + $m[6]  * $m[6]),
+        sqrt($m[8] * $m[8] + $m[9] * $m[9] + $m[10] * $m[10])
+    };
+}
+
+// size of the ctrl as seen in the viewport (world units), along its own X / Y / Z
+global proc float[] hsmoxWorldExtent(string $ctrl)
+{
+    float $e[] = hsmoxLocalExtent($ctrl);
+    float $a[] = hsmoxAxisScale($ctrl);
+    return {$e[0] * $a[0], $e[1] * $a[1], $e[2] * $a[2]};
+}
+
+// multiply the CVs (object space, around the pivot) - ctrl attributes stay as they are
+global proc hsmoxScaleCVs(string $ctrl, float $sx, float $sy, float $sz)
+{
+    string $curves[] = hsmoxCurvesOf($ctrl);
+    for ($c in $curves)
+    {
+        float $p[] = `xform -q -os -t ($c + ".cv[*]")`;
+        int $n = size($p) / 3;
+        for ($i = 0; $i < $n; $i++)
+            xform -os -t ($p[$i * 3] * $sx) ($p[$i * 3 + 1] * $sy) ($p[$i * 3 + 2] * $sz)
+                ($c + ".cv[" + $i + "]");
+    }
+}
+
+// uniform: largest object-space extent becomes $size (used at creation time)
+global proc hsmoxSetSizeLocal(string $ctrl, float $size)
+{
+    float $e[] = hsmoxLocalExtent($ctrl);
+    float $mx = max($e[0], max($e[1], $e[2]));
+    if ($mx < 0.000001) return;
+    float $f = $size / $mx;
+    hsmoxScaleCVs($ctrl, $f, $f, $f);
+}
+
+// uniform: largest WORLD extent becomes $size
+global proc int hsmoxSetSizeWorld(string $ctrl, float $size)
+{
+    float $e[] = hsmoxWorldExtent($ctrl);
+    float $mx = max($e[0], max($e[1], $e[2]));
+    if ($mx < 0.000001) return 0;
+    float $f = $size / $mx;
+    hsmoxScaleCVs($ctrl, $f, $f, $f);
+    return 1;
+}
+
+// per axis: WORLD extent along ctrl X / Y / Z becomes the value (0 = keep that axis)
+global proc int hsmoxSetSizeWorldXYZ(string $ctrl, float $v[])
+{
+    float $e[] = hsmoxWorldExtent($ctrl);
+    float $f[] = {1.0, 1.0, 1.0};
+    int $done = 0;
+    for ($i = 0; $i < 3; $i++)
+    {
+        if ($v[$i] > 0 && $e[$i] > 0.000001)
+        {
+            $f[$i] = $v[$i] / $e[$i];
+            $done = 1;
+        }
+    }
+    if ($done) hsmoxScaleCVs($ctrl, $f[0], $f[1], $f[2]);
+    return $done;
+}
+
+// selected transforms that have curve shapes
+global proc string[] hsmoxSelectedCtrls()
+{
+    string $out[];
+    string $sel[] = `ls -sl -l -type transform`;
+    for ($s in $sel)
+    {
+        string $c[] = hsmoxCurvesOf($s);
+        if (size($c) > 0) $out[size($out)] = $s;
+    }
+    return $out;
+}
+
 // ---------------------------------------------------------------- edit existing
 // swap the curve shapes of the selected ctrls (names, groups, color, constraints stay)
+// the new shape gets the same size as the old one
 global proc hsmoxReplaceShapes(string $RIG, string $sel[])
 {
     string $targets[];
     for ($s in $sel)
     {
-        string $curves[] = `listRelatives -s -type nurbsCurve -f $s`;
+        string $curves[] = hsmoxCurvesOf($s);
         if (size($curves) > 0) $targets[size($targets)] = $s;
     }
     if (size($targets) == 0)
@@ -554,13 +694,17 @@ global proc hsmoxReplaceShapes(string $RIG, string $sel[])
 
     for ($t in $targets)
     {
+        float $oe[] = hsmoxLocalExtent($t);
+        float $oldSize = max($oe[0], max($oe[1], $oe[2]));
+
         string $tmp = hsmoxCreateShape($RIG);
         if ($tmp == "") continue;
-        $tmp = hsmoxApplyScale($tmp);
         $tmp = hsmoxApplyRotate($tmp);
+        if ($oldSize > 0.000001) hsmoxSetSizeLocal($tmp, $oldSize);
+        else                     $tmp = hsmoxApplyScale($tmp);
 
         string $old[] = `listRelatives -s -f $t`;
-        string $newShapes[] = `listRelatives -ad -type nurbsCurve -f $tmp`;
+        string $newShapes[] = `listRelatives -s -type nurbsCurve -f $tmp`;
         for ($ns in $newShapes)
             parent -r -s $ns $t;
         if (size($old) > 0) delete $old;
@@ -569,44 +713,53 @@ global proc hsmoxReplaceShapes(string $RIG, string $sel[])
     }
 }
 
-// scale the curve shapes of the selected ctrls along the ctrl's own X/Y/Z
-// (the ctrl's translate / rotate / scale values do not change)
-global proc hsmoxResizeSelected(float $sx, float $sy, float $sz)
+// ---- absolute size (world units, as seen in the viewport)
+global proc hsmoxSizeSet()
 {
-    string $sel[] = `ls -sl -l -type transform`;
-    int $n = 0;
-    for ($s in $sel)
-    {
-        string $curves[] = `listRelatives -s -type nurbsCurve -f $s`;
-        if (size($curves) == 0) continue;
-        for ($c in $curves)
-        {
-            string $cvs[] = `ls -fl ($c + ".cv[*]")`;
-            for ($cv in $cvs)
-            {
-                float $pos[] = `xform -q -os -t $cv`;
-                xform -os -t ($pos[0] * $sx) ($pos[1] * $sy) ($pos[2] * $sz) $cv;
-            }
-        }
-        $n++;
-    }
-    if ($n == 0) warning "Resize: select controllers (curves).";
-    select -r $sel;
+    float $v = `floatField -q -value hsmoxSizeFF`;
+    if ($v <= 0) { warning "Size: value must be greater than 0."; return; }
+    string $ctrls[] = hsmoxSelectedCtrls();
+    if (size($ctrls) == 0) { warning "Size: select controllers (curves)."; return; }
+    for ($c in $ctrls) hsmoxSetSizeWorld($c, $v);
+    print ("Size: " + size($ctrls) + " controller(s) -> " + $v + "\n");
 }
 
+global proc hsmoxSizeSetXYZ()
+{
+    float $v[] = `floatFieldGrp -q -value hsmoxSizeXYZFG`;
+    if ($v[0] <= 0 && $v[1] <= 0 && $v[2] <= 0)
+    {
+        warning "Size XYZ: enter at least one value greater than 0 (0 = keep that axis).";
+        return;
+    }
+    string $ctrls[] = hsmoxSelectedCtrls();
+    if (size($ctrls) == 0) { warning "Size XYZ: select controllers (curves)."; return; }
+    int $skipped = 0;
+    for ($c in $ctrls)
+        if (!hsmoxSetSizeWorldXYZ($c, $v)) $skipped++;
+    if ($skipped > 0)
+        warning ("Size XYZ: " + $skipped + " controller(s) are flat on the given axis and were not changed.");
+}
+
+// read the size of the first selected ctrl into the fields
+global proc hsmoxSizeGet()
+{
+    string $ctrls[] = hsmoxSelectedCtrls();
+    if (size($ctrls) == 0) { warning "Get: select a controller (curve)."; return; }
+    float $e[] = hsmoxWorldExtent($ctrls[0]);
+    floatField -e -value (max($e[0], max($e[1], $e[2]))) hsmoxSizeFF;
+    floatFieldGrp -e -value1 $e[0] -value2 $e[1] -value3 $e[2] hsmoxSizeXYZFG;
+}
+
+// ---- relative (step)
 global proc hsmoxResizeStep(int $bigger)
 {
     float $f = `floatField -q -value hsmoxStepFF`;
     if ($f <= 0) { warning "Resize: value must be greater than 0."; return; }
     if (!$bigger) $f = 1.0 / $f;
-    hsmoxResizeSelected($f, $f, $f);
-}
-
-global proc hsmoxResizeXYZ()
-{
-    float $v[] = `floatFieldGrp -q -value hsmoxResizeXYZFG`;
-    if ($v[0] <= 0 || $v[1] <= 0 || $v[2] <= 0) { warning "Resize: values must be greater than 0."; return; }
-    hsmoxResizeSelected($v[0], $v[1], $v[2]);
+    string $ctrls[] = hsmoxSelectedCtrls();
+    if (size($ctrls) == 0) { warning "Resize: select controllers (curves)."; return; }
+    for ($c in $ctrls) hsmoxScaleCVs($c, $f, $f, $f);
 }
 
 // ---------------------------------------------------------------- tools
@@ -802,7 +955,8 @@ global proc MoxRigController_HS()
     separator -h 10 -style "out";
     text -label "Option" -align "left";
 
-    floatSliderGrp -label "Scale: " -field true -min 0.1 -max 100 -fieldMinValue 0.01 -fieldMaxValue 10000 -precision 2 -value 1 hsmoxScaleSlider;
+    floatSliderGrp -label "Size: " -field true -min 0.1 -max 100 -fieldMinValue 0.001
+        -annotation "Absolute size of new controllers (world units, Circle = radius)." -fieldMaxValue 10000 -precision 2 -value 1 hsmoxScaleSlider;
     separator -h 8 -style "in";
     checkBoxGrp -numberOfCheckBoxes 3 -label "Rotate90: " -labelArray3 "X" "Y" "Z" hsmoxRotCB;
     separator -h 8 -style "in";
@@ -832,28 +986,37 @@ global proc MoxRigController_HS()
     separator -h 10 -style "out";
 
     text -label "Edit (selected controllers)" -align "left";
-    text -label "  Select curves and press a shape button -> the shape is replaced." -align "left";
-    rowLayout -numberOfColumns 4 -columnWidth4 120 70 90 90;
-        text -label "Step (uniform): " -align "right";
-        floatField -value 1.25 -minValue 0.01 -precision 2 hsmoxStepFF;
-        button -l "Smaller" -c "hsmoxResizeStep 0";
-        button -l "Bigger"  -c "hsmoxResizeStep 1";
+    text -label "  Select curves and press a shape button -> the shape is replaced (size is kept)." -align "left";
+    text -label "  Size = world units seen in the viewport (Circle = radius). All selected get the same size." -align "left";
+    rowLayout -numberOfColumns 4 -columnWidth4 120 80 60 130;
+        text -label "Size: " -align "right";
+        floatField -value 1.0 -minValue 0.001 -precision 3 hsmoxSizeFF;
+        button -l "Get" -c "hsmoxSizeGet" -annotation "Read the size of the (first) selected controller.";
+        button -l "Set Size (sel)" -c "hsmoxRun hsmoxSizeSet" -annotation "Set all selected controllers to this size.";
     setParent ..;
-    rowLayout -numberOfColumns 2 -columnWidth2 300 90;
-        floatFieldGrp -numberOfFields 3 -label "Resize X Y Z: " -columnWidth4 120 60 60 60 -value1 1.0 -value2 1.0 -value3 1.0 -precision 2 hsmoxResizeXYZFG;
-        button -l "Resize XYZ" -c "hsmoxResizeXYZ";
+    rowLayout -numberOfColumns 2 -columnWidth2 330 100;
+        floatFieldGrp -numberOfFields 3 -label "Size X Y Z: " -columnWidth4 120 70 70 70
+            -value1 0.0 -value2 0.0 -value3 0.0 -precision 3
+            -annotation "Size along the controller's own X / Y / Z. 0 = keep that axis." hsmoxSizeXYZFG;
+        button -l "Set XYZ (sel)" -c "hsmoxRun hsmoxSizeSetXYZ";
+    setParent ..;
+    rowLayout -numberOfColumns 4 -columnWidth4 120 80 60 70;
+        text -label "Step: " -align "right";
+        floatField -value 1.25 -minValue 0.01 -precision 2 hsmoxStepFF;
+        button -l "Smaller" -c "hsmoxRun \"hsmoxResizeStep 0\"";
+        button -l "Bigger"  -c "hsmoxRun \"hsmoxResizeStep 1\"";
     setParent ..;
     separator -h 10 -style "out";
 
     text -label "Tools" -align "left";
     rowColumnLayout -numberOfColumns 3 -columnWidth 1 130 -columnWidth 2 130 -columnWidth 3 130;
-        button -l "Add Offset (sel)" -c "hsmoxOffsetSelected" -annotation "Add an offset node to selected controllers.";
-        button -l "Collect (sel)"    -c "hsmoxCollectSelected" -annotation "Move selected controllers (their top groups) into the collect group.";
+        button -l "Add Offset (sel)" -c "hsmoxRun hsmoxOffsetSelected" -annotation "Add an offset node to selected controllers.";
+        button -l "Collect (sel)"    -c "hsmoxRun hsmoxCollectSelected" -annotation "Move selected controllers (their top groups) into the collect group.";
         button -l "Freeze"           -c "makeIdentity -apply true -t 1 -r 1 -s 1 -n 0 -pn 1";
         button -l "ikHandle"         -c "ikHandle -sol ikRPsolver";
         button -l "pvConstraint"     -c "poleVectorConstraint -weight 1";
         button -l "unGroup"          -c "ungroup";
-        button -l "Aim (auto axis)"  -c "hsmoxAimAuto" -annotation "Select: aim curve, then the joint. Aim / up axes are set automatically.";
+        button -l "Aim (auto axis)"  -c "hsmoxRun hsmoxAimAuto" -annotation "Select: aim curve, then the joint. Aim / up axes are set automatically.";
     setParent ..;
 
     showWindow hsmoxWindow;
