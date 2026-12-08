@@ -24,8 +24,9 @@
 //   - NEW: Collect option (top groups go under one group)
 //   - NEW: select curves + shape button = replace shape (keeps the old size)
 //   - NEW: one-click resize of the selected controllers
-//          Size All / X / Y / Z fields show the current size of the selection
-//          (live); type a value (or pick a preset) = absolute size on that axis,
+//          Size X / Y / Z fields show the current size of the selection (live);
+//          type a value = absolute size on that axis (Keep Ratio = others follow),
+//          Fit preset = largest axis to 0.5 .. 5,
 //          x0.5 .. x2 buttons = relative, match size to 1st selected
 //   - Every button press is one undo step.
 //   - NEW: "Aim (auto axis)" button (aim constraint with automatic axes)
@@ -727,16 +728,28 @@ global proc hsmoxResizeRel(float $f)
 }
 
 // absolute: every selected controller becomes this size (world units, Circle = radius)
-// $axis: 0 = All (largest axis, proportions kept), 1 = X, 2 = Y, 3 = Z (only that axis)
-global proc hsmoxResizeAbs(float $size, int $axis)
+// $axis: 0 = largest axis, 1 = X, 2 = Y, 3 = Z
+// $keepRatio: 0 = only that axis changes (e.g. make a cube longer)
+//             1 = the other axes follow (proportions kept)
+global proc hsmoxResizeAbs(float $size, int $axis, int $keepRatio)
 {
     string $ctrls[] = hsmoxSelectedCtrls();
     if (size($ctrls) == 0) { warning "Resize: select controllers (curves)."; return; }
     int $skipped = 0;
     for ($c in $ctrls)
     {
-        int $ok;
+        int $ok = 0;
         if ($axis == 0) $ok = hsmoxSetSizeWorld($c, $size);
+        else if ($keepRatio)
+        {
+            float $e[] = hsmoxWorldExtent($c);
+            if ($e[$axis - 1] > 0.000001)
+            {
+                float $f = $size / $e[$axis - 1];
+                hsmoxScaleCVs($c, $f, $f, $f);
+                $ok = 1;
+            }
+        }
         else
         {
             float $v[] = {0.0, 0.0, 0.0};
@@ -750,23 +763,25 @@ global proc hsmoxResizeAbs(float $size, int $axis)
     hsmoxUpdateSizeInfo();
 }
 
-// Size fields (All / X / Y / Z) show the current size of the (first) selected
-// controller. Typing a number there = all selected become that size on that axis.
+// Size fields X / Y / Z show the current size of the (first) selected controller.
+// Typing a number there = all selected become that size on that axis
+// (Keep Ratio on: the other axes follow).
 global proc hsmoxSizeFieldChanged(int $axis)
 {
-    string $ff[] = {"hsmoxSizeAllFF", "hsmoxSizeXFF", "hsmoxSizeYFF", "hsmoxSizeZFF"};
+    string $ff[] = {"", "hsmoxSizeXFF", "hsmoxSizeYFF", "hsmoxSizeZFF"};
     float $v = `floatField -q -value $ff[$axis]`;
     if ($v <= 0) { warning "Size: value must be greater than 0."; hsmoxUpdateSizeInfo(); return; }
-    hsmoxRun("hsmoxResizeAbs " + $v + " " + $axis);
+    int $keep = `checkBox -q -value hsmoxKeepRatioCB`;
+    hsmoxRun("hsmoxResizeAbs " + $v + " " + $axis + " " + $keep);
 }
 
-// preset dropdown -> applied at once (All)
+// preset dropdown -> applied at once: largest axis = value, proportions kept
 global proc hsmoxSizePreset()
 {
     if (`optionMenu -q -select hsmoxAbsOM` <= 1) return;
     float $v = `optionMenu -q -value hsmoxAbsOM`;
-    optionMenu -e -select 1 hsmoxAbsOM;   // back to "Preset" so the same item can be picked again
-    hsmoxRun("hsmoxResizeAbs " + $v + " 0");
+    optionMenu -e -select 1 hsmoxAbsOM;   // back to "Fit" so the same item can be picked again
+    hsmoxRun("hsmoxResizeAbs " + $v + " 0 1");
 }
 
 // the other selected controllers get the size of the FIRST selected one (proportions kept)
@@ -795,7 +810,6 @@ global proc hsmoxUpdateSizeInfo()
         if (size($ctrls) > 1) $label += "  (+" + (size($ctrls) - 1) + ")";
     }
     text -e -label $label hsmoxSizeInfo;
-    floatField -e -value (max($e[0], max($e[1], $e[2]))) hsmoxSizeAllFF;
     floatField -e -value $e[0] hsmoxSizeXFF;
     floatField -e -value $e[1] hsmoxSizeYFF;
     floatField -e -value $e[2] hsmoxSizeZFF;
@@ -1036,26 +1050,25 @@ global proc MoxRigController_HS()
         text -label "Target:" -align "right";
         text -label "(select controllers)" -align "left" -font "boldLabelFont" hsmoxSizeInfo;
     setParent ..;
-    rowLayout -numberOfColumns 4 -columnWidth4 60 30 80 90;
-        text -label "Size:" -align "right";
-        text -label "All" -align "right";
-        floatField -value 0 -minValue 0 -precision 3 -cc "hsmoxSizeFieldChanged 0"
-            -annotation "Largest size. Type + Enter = all selected become this size (proportions kept)." hsmoxSizeAllFF;
-        optionMenu -cc "hsmoxSizePreset" -annotation "Size presets for All (applied at once)." hsmoxAbsOM;
-            menuItem -l "Preset";
-            menuItem -l "0.5"; menuItem -l "1"; menuItem -l "2"; menuItem -l "3"; menuItem -l "5";
-    setParent ..;
     rowLayout -numberOfColumns 7 -columnWidth 1 60;
-        text -label "" -w 60;
-        text -label "X" -w 30 -align "right";
+        text -label "Size:" -w 60 -align "right";
+        text -label "X" -w 14 -align "right";
         floatField -value 0 -minValue 0 -precision 3 -w 70 -cc "hsmoxSizeFieldChanged 1"
-            -annotation "Size along the controller's X. Type + Enter = only X changes." hsmoxSizeXFF;
-        text -label "Y" -w 20 -align "right";
+            -annotation "Size along the controller's X. Type + Enter = all selected get this X size." hsmoxSizeXFF;
+        text -label "Y" -w 14 -align "right";
         floatField -value 0 -minValue 0 -precision 3 -w 70 -cc "hsmoxSizeFieldChanged 2"
-            -annotation "Size along the controller's Y. Type + Enter = only Y changes." hsmoxSizeYFF;
-        text -label "Z" -w 20 -align "right";
+            -annotation "Size along the controller's Y. Type + Enter = all selected get this Y size." hsmoxSizeYFF;
+        text -label "Z" -w 14 -align "right";
         floatField -value 0 -minValue 0 -precision 3 -w 70 -cc "hsmoxSizeFieldChanged 3"
-            -annotation "Size along the controller's Z. Type + Enter = only Z changes." hsmoxSizeZFF;
+            -annotation "Size along the controller's Z. Type + Enter = all selected get this Z size." hsmoxSizeZFF;
+    setParent ..;
+    rowLayout -numberOfColumns 3 -columnWidth3 60 110 120;
+        text -label "" -w 60;
+        checkBox -label "Keep Ratio" -value 0
+            -annotation "Off: only the typed axis changes (e.g. make a cube longer).  On: the other axes follow." hsmoxKeepRatioCB;
+        optionMenu -cc "hsmoxSizePreset" -annotation "Fit: largest axis becomes this size, proportions kept (applied at once)." hsmoxAbsOM;
+            menuItem -l "Fit";
+            menuItem -l "0.5"; menuItem -l "1"; menuItem -l "2"; menuItem -l "3"; menuItem -l "5";
     setParent ..;
     rowLayout -numberOfColumns 5 -columnWidth5 60 55 55 55 55;
         text -label "Scale:" -align "right" -annotation "Relative: multiply the current size.";
