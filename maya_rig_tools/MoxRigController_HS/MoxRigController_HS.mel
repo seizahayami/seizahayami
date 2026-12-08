@@ -16,15 +16,16 @@
 //       * Rename "Front / Back" option was ignored
 //       * Rotate AutoConstraint created two orient constraints
 //   - Rename now works for any selected node (not only joints).
-//   - Size is absolute (world units): every shape is made at the same size.
+//   - Scale is a float value.
 //   - Multiple selection: one controller is made for each selected node.
 //   - NEW: Match Rotation (controller axes = selected node axes)
 //   - NEW: Offset Node option (offset node > ctrl, ctrl values zeroed)
 //   - NEW: Follow Hierarchy (controllers are parented like the source nodes)
 //   - NEW: Collect option (top groups go under one group)
 //   - NEW: select curves + shape button = replace shape (keeps the old size)
-//   - NEW: absolute Size X Y Z for many selected controllers at once
-//          (+ "Get" to read a size, Step Smaller / Bigger for relative change)
+//   - NEW: one-click resize of the selected controllers
+//          relative (x0.5 .. x2), absolute size (0.5 .. 20), match to 1st selected,
+//          for all axes or only X / Y / Z; size of the selection is shown live
 //   - Every button press is one undo step.
 //   - NEW: "Aim (auto axis)" button (aim constraint with automatic axes)
 //   - NEW: "Add Offset" / "Collect" buttons for controllers that already exist
@@ -366,13 +367,14 @@ global proc string hsmoxBuildCtrl(string $RIG, string $target)
 }
 
 // ---------------------------------------------------------------- options
-// Size = absolute size: the curves are scaled so that their largest
-// distance from the pivot (along X, Y or Z) is this value (Circle = radius).
-// Every shape gets the same size, whatever its original design size.
 global proc string hsmoxApplyScale(string $ctrl)
 {
     float $s = `floatSliderGrp -q -value hsmoxScaleSlider`;
-    if ($s > 0) hsmoxSetSizeLocal($ctrl, $s);
+    if ($s != 1.0 && $s > 0)
+    {
+        setAttr ($ctrl + ".scale") $s $s $s;
+        makeIdentity -apply true -t 0 -r 0 -s 1 -n 0 -pn 1 $ctrl;
+    }
     return $ctrl;
 }
 
@@ -713,42 +715,92 @@ global proc hsmoxReplaceShapes(string $RIG, string $sel[])
     }
 }
 
-// ---- absolute size (world units, as seen in the viewport)
-global proc hsmoxSizeSetXYZ()
+// ---- resize with preset buttons
+// axis radio: 0 = All (keeps proportions), 1 = X, 2 = Y, 3 = Z (controller's own axes)
+global proc int hsmoxResizeAxis()
 {
-    float $v[] = `floatFieldGrp -q -value hsmoxSizeXYZFG`;
-    if ($v[0] <= 0 && $v[1] <= 0 && $v[2] <= 0)
-    {
-        warning "Size XYZ: enter at least one value greater than 0 (0 = keep that axis).";
-        return;
-    }
-    string $ctrls[] = hsmoxSelectedCtrls();
-    if (size($ctrls) == 0) { warning "Size XYZ: select controllers (curves)."; return; }
-    int $skipped = 0;
-    for ($c in $ctrls)
-        if (!hsmoxSetSizeWorldXYZ($c, $v)) $skipped++;
-    if ($skipped > 0)
-        warning ("Size XYZ: " + $skipped + " controller(s) are flat on the given axis and were not changed.");
+    return `radioButtonGrp -q -select hsmoxAxisRB` - 1;
 }
 
-// read the size of the first selected ctrl into the fields
-global proc hsmoxSizeGet()
+// relative: x0.5, x2 ...
+global proc hsmoxResizeRel(float $f)
 {
-    string $ctrls[] = hsmoxSelectedCtrls();
-    if (size($ctrls) == 0) { warning "Get: select a controller (curve)."; return; }
-    float $e[] = hsmoxWorldExtent($ctrls[0]);
-    floatFieldGrp -e -value1 $e[0] -value2 $e[1] -value3 $e[2] hsmoxSizeXYZFG;
-}
-
-// ---- relative (step)
-global proc hsmoxResizeStep(int $bigger)
-{
-    float $f = `floatField -q -value hsmoxStepFF`;
-    if ($f <= 0) { warning "Resize: value must be greater than 0."; return; }
-    if (!$bigger) $f = 1.0 / $f;
     string $ctrls[] = hsmoxSelectedCtrls();
     if (size($ctrls) == 0) { warning "Resize: select controllers (curves)."; return; }
-    for ($c in $ctrls) hsmoxScaleCVs($c, $f, $f, $f);
+    int $ax = hsmoxResizeAxis();
+    float $v[] = {$f, $f, $f};
+    if ($ax > 0) { $v = {1.0, 1.0, 1.0}; $v[$ax - 1] = $f; }
+    for ($c in $ctrls) hsmoxScaleCVs($c, $v[0], $v[1], $v[2]);
+    hsmoxUpdateSizeInfo();
+}
+
+// absolute: every selected controller becomes this size (world units, Circle = radius)
+global proc hsmoxResizeAbs(float $size)
+{
+    string $ctrls[] = hsmoxSelectedCtrls();
+    if (size($ctrls) == 0) { warning "Resize: select controllers (curves)."; return; }
+    int $ax = hsmoxResizeAxis();
+    int $skipped = 0;
+    for ($c in $ctrls)
+    {
+        int $ok;
+        if ($ax == 0) $ok = hsmoxSetSizeWorld($c, $size);
+        else
+        {
+            float $v[] = {0.0, 0.0, 0.0};
+            $v[$ax - 1] = $size;
+            $ok = hsmoxSetSizeWorldXYZ($c, $v);
+        }
+        if (!$ok) $skipped++;
+    }
+    if ($skipped > 0)
+        warning ("Resize: " + $skipped + " controller(s) are flat on that axis and were not changed.");
+    hsmoxUpdateSizeInfo();
+}
+
+// the other selected controllers get the size of the FIRST selected one
+global proc hsmoxResizeMatchFirst()
+{
+    string $ctrls[] = hsmoxSelectedCtrls();
+    if (size($ctrls) < 2) { warning "Match: select the reference controller first, then the others."; return; }
+    float $e[] = hsmoxWorldExtent($ctrls[0]);
+    int $ax = hsmoxResizeAxis();
+    for ($i = 1; $i < size($ctrls); $i++)
+    {
+        if ($ax == 0) hsmoxSetSizeWorld($ctrls[$i], max($e[0], max($e[1], $e[2])));
+        else
+        {
+            float $v[] = {0.0, 0.0, 0.0};
+            $v[$ax - 1] = $e[$ax - 1];
+            hsmoxSetSizeWorldXYZ($ctrls[$i], $v);
+        }
+    }
+    hsmoxUpdateSizeInfo();
+}
+
+// shows the size of the first selected controller in the window
+global proc hsmoxUpdateSizeInfo()
+{
+    if (!`text -ex hsmoxSizeInfo`) return;
+    string $ctrls[] = hsmoxSelectedCtrls();
+    string $label = "Selected: -";
+    if (size($ctrls) > 0)
+    {
+        float $e[] = hsmoxWorldExtent($ctrls[0]);
+        float $mx = max($e[0], max($e[1], $e[2]));
+        $label = "Selected: " + hsmoxShort($ctrls[0])
+            + "   size " + hsmoxFmt($mx)
+            + "   (X " + hsmoxFmt($e[0]) + "  Y " + hsmoxFmt($e[1]) + "  Z " + hsmoxFmt($e[2]) + ")";
+        if (size($ctrls) > 1) $label += "   +" + (size($ctrls) - 1) + " more";
+    }
+    text -e -label $label hsmoxSizeInfo;
+}
+
+global proc string hsmoxFmt(float $v)
+{
+    float $r = trunc($v * 100 + 0.5) / 100.0;
+    string $out = $r;
+    return $out;
 }
 
 // ---------------------------------------------------------------- tools
@@ -944,8 +996,7 @@ global proc MoxRigController_HS()
     separator -h 10 -style "out";
     text -label "Option" -align "left";
 
-    floatSliderGrp -label "Size: " -field true -min 0.1 -max 100 -fieldMinValue 0.001
-        -annotation "Absolute size of new controllers (world units, Circle = radius)." -fieldMaxValue 10000 -precision 2 -value 1 hsmoxScaleSlider;
+    floatSliderGrp -label "Scale: " -field true -min 0.1 -max 100 -fieldMinValue 0.01 -fieldMaxValue 10000 -precision 2 -value 1 hsmoxScaleSlider;
     separator -h 8 -style "in";
     checkBoxGrp -numberOfCheckBoxes 3 -label "Rotate90: " -labelArray3 "X" "Y" "Z" hsmoxRotCB;
     separator -h 8 -style "in";
@@ -976,19 +1027,34 @@ global proc MoxRigController_HS()
 
     text -label "Edit (selected controllers)" -align "left";
     text -label "  Select curves and press a shape button -> the shape is replaced (size is kept)." -align "left";
-    text -label "  Size X Y Z = world units seen in the viewport, along the controller's own axes." -align "left";
-    rowLayout -numberOfColumns 3 -columnWidth3 330 45 100;
-        floatFieldGrp -numberOfFields 3 -label "Size X Y Z: " -columnWidth4 120 70 70 70
-            -value1 0.0 -value2 0.0 -value3 0.0 -precision 3
-            -annotation "Size along the controller's own X / Y / Z. 0 = keep that axis." hsmoxSizeXYZFG;
-        button -l "Get" -c "hsmoxSizeGet" -annotation "Read the size of the (first) selected controller.";
-        button -l "Set XYZ (sel)" -c "hsmoxRun hsmoxSizeSetXYZ" -annotation "Set all selected controllers to this size.";
+    text -label "Selected: -" -align "left" -font "boldLabelFont" hsmoxSizeInfo;
+    radioButtonGrp -label "Axis: " -numberOfRadioButtons 4 -labelArray4 "All" "X" "Y" "Z" -sl 1
+        -columnWidth5 60 50 40 40 40
+        -annotation "All = keep proportions.  X / Y / Z = only that axis of the controller." hsmoxAxisRB;
+    rowLayout -numberOfColumns 8 -columnWidth 1 60;
+        text -label "Scale:" -align "right" -annotation "Relative: multiply the current size.";
+        button -l "x0.5"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 0.5\"";
+        button -l "x0.8"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 0.8\"";
+        button -l "x0.9"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 0.9\"";
+        button -l "x1.1"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 1.1\"";
+        button -l "x1.25" -w 46 -c "hsmoxRun \"hsmoxResizeRel 1.25\"";
+        button -l "x1.5"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 1.5\"";
+        button -l "x2"    -w 46 -c "hsmoxRun \"hsmoxResizeRel 2\"";
     setParent ..;
-    rowLayout -numberOfColumns 4 -columnWidth4 120 80 60 70;
-        text -label "Step: " -align "right";
-        floatField -value 1.25 -minValue 0.01 -precision 2 hsmoxStepFF;
-        button -l "Smaller" -c "hsmoxRun \"hsmoxResizeStep 0\"";
-        button -l "Bigger"  -c "hsmoxRun \"hsmoxResizeStep 1\"";
+    rowLayout -numberOfColumns 8 -columnWidth 1 60;
+        text -label "Size:" -align "right" -annotation "Absolute: all selected become this size (world units, Circle = radius).";
+        button -l "0.5" -w 46 -c "hsmoxRun \"hsmoxResizeAbs 0.5\"";
+        button -l "1"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 1\"";
+        button -l "2"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 2\"";
+        button -l "3"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 3\"";
+        button -l "5"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 5\"";
+        button -l "10"  -w 46 -c "hsmoxRun \"hsmoxResizeAbs 10\"";
+        button -l "20"  -w 46 -c "hsmoxRun \"hsmoxResizeAbs 20\"";
+    setParent ..;
+    rowLayout -numberOfColumns 2 -columnWidth 1 60;
+        text -label "";
+        button -l "Match size to 1st selected" -w 330 -c "hsmoxRun hsmoxResizeMatchFirst"
+            -annotation "Select the reference controller first, then the others.";
     setParent ..;
     separator -h 10 -style "out";
 
@@ -1004,4 +1070,6 @@ global proc MoxRigController_HS()
     setParent ..;
 
     showWindow hsmoxWindow;
+    scriptJob -parent hsmoxWindow -event "SelectionChanged" "hsmoxUpdateSizeInfo";
+    hsmoxUpdateSizeInfo();
 }
