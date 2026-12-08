@@ -24,7 +24,8 @@
 //   - NEW: Collect option (top groups go under one group)
 //   - NEW: select curves + shape button = replace shape (keeps the old size)
 //   - NEW: one-click resize of the selected controllers
-//          relative (x0.5 .. x2), absolute size (0.5 .. 20), match to 1st selected,
+//          relative scale / absolute size: pick a preset or type a value,
+//          match to 1st selected,
 //          for all axes or only X / Y / Z; size of the selection is shown live
 //   - Every button press is one undo step.
 //   - NEW: "Aim (auto axis)" button (aim constraint with automatic axes)
@@ -758,6 +759,30 @@ global proc hsmoxResizeAbs(float $size)
     hsmoxUpdateSizeInfo();
 }
 
+// dropdown -> put the preset number into the field (the field can also be typed in)
+global proc hsmoxPickPreset(string $om, string $ff)
+{
+    if (`optionMenu -q -select $om` <= 1) return;
+    string $txt = substituteAllString(`optionMenu -q -value $om`, "x", "");
+    float $v = $txt;
+    floatField -e -value $v $ff;
+    optionMenu -e -select 1 $om;   // back to "Preset" so the same item can be picked again
+}
+
+global proc hsmoxResizeRelApply()
+{
+    float $f = `floatField -q -value hsmoxRelFF`;
+    if ($f <= 0) { warning "Scale: value must be greater than 0."; return; }
+    hsmoxResizeRel($f);
+}
+
+global proc hsmoxResizeAbsApply()
+{
+    float $v = `floatField -q -value hsmoxAbsFF`;
+    if ($v <= 0) { warning "Size: value must be greater than 0."; return; }
+    hsmoxResizeAbs($v);
+}
+
 // the other selected controllers get the size of the FIRST selected one
 global proc hsmoxResizeMatchFirst()
 {
@@ -1031,29 +1056,29 @@ global proc MoxRigController_HS()
     radioButtonGrp -label "Axis: " -numberOfRadioButtons 4 -labelArray4 "All" "X" "Y" "Z" -sl 1
         -columnWidth5 60 50 40 40 40
         -annotation "All = keep proportions.  X / Y / Z = only that axis of the controller." hsmoxAxisRB;
-    rowLayout -numberOfColumns 8 -columnWidth 1 60;
+    rowLayout -numberOfColumns 4 -columnWidth4 60 90 80 120;
         text -label "Scale:" -align "right" -annotation "Relative: multiply the current size.";
-        button -l "x0.5"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 0.5\"";
-        button -l "x0.8"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 0.8\"";
-        button -l "x0.9"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 0.9\"";
-        button -l "x1.1"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 1.1\"";
-        button -l "x1.25" -w 46 -c "hsmoxRun \"hsmoxResizeRel 1.25\"";
-        button -l "x1.5"  -w 46 -c "hsmoxRun \"hsmoxResizeRel 1.5\"";
-        button -l "x2"    -w 46 -c "hsmoxRun \"hsmoxResizeRel 2\"";
+        optionMenu -cc "hsmoxPickPreset hsmoxRelOM hsmoxRelFF" -annotation "Pick a preset (or type in the field)." hsmoxRelOM;
+            menuItem -l "Preset";
+            menuItem -l "x0.5";  menuItem -l "x0.8";  menuItem -l "x0.9";
+            menuItem -l "x1.1";  menuItem -l "x1.25"; menuItem -l "x1.5"; menuItem -l "x2";
+        floatField -value 1.25 -minValue 0.001 -precision 3
+            -ec "hsmoxRun hsmoxResizeRelApply" hsmoxRelFF;
+        button -l "Apply Scale" -c "hsmoxRun hsmoxResizeRelApply";
     setParent ..;
-    rowLayout -numberOfColumns 8 -columnWidth 1 60;
+    rowLayout -numberOfColumns 4 -columnWidth4 60 90 80 120;
         text -label "Size:" -align "right" -annotation "Absolute: all selected become this size (world units, Circle = radius).";
-        button -l "0.5" -w 46 -c "hsmoxRun \"hsmoxResizeAbs 0.5\"";
-        button -l "1"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 1\"";
-        button -l "2"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 2\"";
-        button -l "3"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 3\"";
-        button -l "5"   -w 46 -c "hsmoxRun \"hsmoxResizeAbs 5\"";
-        button -l "10"  -w 46 -c "hsmoxRun \"hsmoxResizeAbs 10\"";
-        button -l "20"  -w 46 -c "hsmoxRun \"hsmoxResizeAbs 20\"";
+        optionMenu -cc "hsmoxPickPreset hsmoxAbsOM hsmoxAbsFF" -annotation "Pick a preset (or type in the field)." hsmoxAbsOM;
+            menuItem -l "Preset";
+            menuItem -l "0.5"; menuItem -l "1";  menuItem -l "2"; menuItem -l "3";
+            menuItem -l "5";   menuItem -l "10"; menuItem -l "20";
+        floatField -value 1.0 -minValue 0.001 -precision 3
+            -ec "hsmoxRun hsmoxResizeAbsApply" hsmoxAbsFF;
+        button -l "Apply Size" -c "hsmoxRun hsmoxResizeAbsApply";
     setParent ..;
     rowLayout -numberOfColumns 2 -columnWidth 1 60;
         text -label "";
-        button -l "Match size to 1st selected" -w 330 -c "hsmoxRun hsmoxResizeMatchFirst"
+        button -l "Match size to 1st selected" -w 290 -c "hsmoxRun hsmoxResizeMatchFirst"
             -annotation "Select the reference controller first, then the others.";
     setParent ..;
     separator -h 10 -style "out";
