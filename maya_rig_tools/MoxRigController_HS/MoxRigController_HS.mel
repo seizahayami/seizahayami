@@ -23,7 +23,7 @@
 //   - NEW: Follow Hierarchy (controllers are parented like the source nodes)
 //   - NEW: Collect option (top groups go under one group)
 //   - NEW: select curves + shape button = replace shape (keeps the old size)
-//   - NEW: absolute Size / Size XYZ for many selected controllers at once
+//   - NEW: absolute Size X Y Z for many selected controllers at once
 //          (+ "Get" to read a size, Step Smaller / Bigger for relative change)
 //   - Every button press is one undo step.
 //   - NEW: "Aim (auto axis)" button (aim constraint with automatic axes)
@@ -714,16 +714,6 @@ global proc hsmoxReplaceShapes(string $RIG, string $sel[])
 }
 
 // ---- absolute size (world units, as seen in the viewport)
-global proc hsmoxSizeSet()
-{
-    float $v = `floatField -q -value hsmoxSizeFF`;
-    if ($v <= 0) { warning "Size: value must be greater than 0."; return; }
-    string $ctrls[] = hsmoxSelectedCtrls();
-    if (size($ctrls) == 0) { warning "Size: select controllers (curves)."; return; }
-    for ($c in $ctrls) hsmoxSetSizeWorld($c, $v);
-    print ("Size: " + size($ctrls) + " controller(s) -> " + $v + "\n");
-}
-
 global proc hsmoxSizeSetXYZ()
 {
     float $v[] = `floatFieldGrp -q -value hsmoxSizeXYZFG`;
@@ -747,7 +737,6 @@ global proc hsmoxSizeGet()
     string $ctrls[] = hsmoxSelectedCtrls();
     if (size($ctrls) == 0) { warning "Get: select a controller (curve)."; return; }
     float $e[] = hsmoxWorldExtent($ctrls[0]);
-    floatField -e -value (max($e[0], max($e[1], $e[2]))) hsmoxSizeFF;
     floatFieldGrp -e -value1 $e[0] -value2 $e[1] -value3 $e[2] hsmoxSizeXYZFG;
 }
 
@@ -987,18 +976,13 @@ global proc MoxRigController_HS()
 
     text -label "Edit (selected controllers)" -align "left";
     text -label "  Select curves and press a shape button -> the shape is replaced (size is kept)." -align "left";
-    text -label "  Size = world units seen in the viewport (Circle = radius). All selected get the same size." -align "left";
-    rowLayout -numberOfColumns 4 -columnWidth4 120 80 60 130;
-        text -label "Size: " -align "right";
-        floatField -value 1.0 -minValue 0.001 -precision 3 hsmoxSizeFF;
-        button -l "Get" -c "hsmoxSizeGet" -annotation "Read the size of the (first) selected controller.";
-        button -l "Set Size (sel)" -c "hsmoxRun hsmoxSizeSet" -annotation "Set all selected controllers to this size.";
-    setParent ..;
-    rowLayout -numberOfColumns 2 -columnWidth2 330 100;
+    text -label "  Size X Y Z = world units seen in the viewport, along the controller's own axes." -align "left";
+    rowLayout -numberOfColumns 3 -columnWidth3 330 45 100;
         floatFieldGrp -numberOfFields 3 -label "Size X Y Z: " -columnWidth4 120 70 70 70
             -value1 0.0 -value2 0.0 -value3 0.0 -precision 3
             -annotation "Size along the controller's own X / Y / Z. 0 = keep that axis." hsmoxSizeXYZFG;
-        button -l "Set XYZ (sel)" -c "hsmoxRun hsmoxSizeSetXYZ";
+        button -l "Get" -c "hsmoxSizeGet" -annotation "Read the size of the (first) selected controller.";
+        button -l "Set XYZ (sel)" -c "hsmoxRun hsmoxSizeSetXYZ" -annotation "Set all selected controllers to this size.";
     setParent ..;
     rowLayout -numberOfColumns 4 -columnWidth4 120 80 60 70;
         text -label "Step: " -align "right";
